@@ -22,8 +22,6 @@ CONFOPTS="
 -DDEAL_II_WITH_KOKKOS=ON
 -DDEAL_II_FORCE_BUNDLED_KOKKOS=ON
 -DDEAL_II_WITH_LAPACK=ON
--DLAPACK_DIR=\"${PETSC_DIR}\"
--DBLAS_DIR=\"${PETSC_DIR}\"
 -DDEAL_II_WITH_METIS=ON
 -DMETIS_DIR=\"${PETSC_DIR}\"
 -DDEAL_II_WITH_MPI=ON
@@ -57,6 +55,17 @@ CONFOPTS="${CONFOPTS}
 -DDEAL_II_COMPONENT_PYTHON_BINDINGS=OFF
 -DDEAL_II_UNITY_BUILD=OFF
 "
+
+# Use the same BLAS and LAPACK as PETSc
+if [ "${PETSC_LAPACK_LIBRARY}" = "accelerate" ]; then
+    # Use the library that forwards to Accelerate's $NEWLAPACK interface (see
+    # petsc.package). BLA_VENDOR=Generic keeps CMake from finding Accelerate's
+    # legacy interface itself.
+    CONFOPTS="${CONFOPTS} -DBLA_VENDOR=Generic -DLAPACK_DIR=\"${ACCELERATE_LAPACK_DIR}\" -DBLAS_DIR=\"${ACCELERATE_LAPACK_DIR}\""
+else
+    # PETSc installs the BLAS and LAPACK it compiles into its own prefix.
+    CONFOPTS="${CONFOPTS} -DLAPACK_DIR=\"${PETSC_DIR}\" -DBLAS_DIR=\"${PETSC_DIR}\""
+fi
 
 if [ "${BUILD_P4EST}" = "ON" ]; then
     CONFOPTS="${CONFOPTS} -DDEAL_II_WITH_P4EST=ON -DP4EST_DIR=\"${P4EST_DIR}\""

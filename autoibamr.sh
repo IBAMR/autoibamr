@@ -208,10 +208,13 @@ while [ -n "$1" ]; do
             echo "                                         Implies --enable-native-optimizations. This flag is useful when"
             echo "                                         cross-compiling, e.g., when compiling for a specific processor architecture"
             echo "                                         which may not match the architecture of the current processor."
-            echo "  --lapack-library                       Name of the lapack library compiled by PETSc (either fblaslapack or"
-            echo "                                         openblas). Defaults to openblas. Openblas is more performant but, due to"
+            echo "  --lapack-library                       Name of the BLAS and LAPACK library used by PETSc, deal.II, and IBAMR"
+            echo "                                         (fblaslapack, openblas, or accelerate). Defaults to openblas. PETSc"
+            echo "                                         compiles fblaslapack or openblas. Openblas is more performant but, due to"
             echo "                                         its use of machine-specific optimizations, may not work with callgrind or"
-            echo "                                         other profiling tools."
+            echo "                                         other profiling tools. accelerate (macOS 13.3 or newer) uses LAPACK 3.9.1"
+            echo "                                         from Apple's Accelerate framework, which is part of the operating system,"
+            echo "                                         through a small forwarding library that autoibamr links."
             echo "  --python-interpreter                   Absolute path to a python interpreter. Defaults to the first of"
             echo "                                         {python,python3,python2.7} found on the present machine."
             echo "  --disable-external-zlib                By default, autoibamr will attempt to detect and use the system installation"
@@ -480,9 +483,24 @@ if [ ${DEBUGGING} = "ON" ] && [ ${NATIVE_OPTIMIZATIONS} = "ON" ]; then
   exit 1
 fi
 
-if [ "${PETSC_LAPACK_LIBRARY}" != "fblaslapack" ] && [ "${PETSC_LAPACK_LIBRARY}" != "openblas" ]; then
-  cecho ${BAD} "ERROR: The value set by --lapack-library, '${PETSC_LAPACK_LIBRARY}', is neither fblaslapack nor openblas."
+if [ "${PETSC_LAPACK_LIBRARY}" != "fblaslapack" ] && [ "${PETSC_LAPACK_LIBRARY}" != "openblas" ] \
+       && [ "${PETSC_LAPACK_LIBRARY}" != "accelerate" ]; then
+  cecho ${BAD} "ERROR: The value set by --lapack-library, '${PETSC_LAPACK_LIBRARY}', is not one of fblaslapack, openblas, or accelerate."
   exit 1
+fi
+if [ "${PETSC_LAPACK_LIBRARY}" = "accelerate" ]; then
+  if [ "${PLATFORM_OSTYPE}" != "macos" ]; then
+    cecho ${BAD} "ERROR: --lapack-library=accelerate uses Apple's Accelerate framework, which is only available on macOS."
+    exit 1
+  fi
+  # Accelerate's $NEWLAPACK interface first shipped in macOS 13.3
+  MACOS_VERSION=$(sw_vers -productVersion)
+  MACOS_MAJOR=$(echo "${MACOS_VERSION}" | cut -d. -f1)
+  MACOS_MINOR=$(echo "${MACOS_VERSION}" | cut -d. -f2)
+  if [ "${MACOS_MAJOR}" -lt 13 ] || { [ "${MACOS_MAJOR}" -eq 13 ] && [ "${MACOS_MINOR:-0}" -lt 3 ]; }; then
+    cecho ${BAD} "ERROR: --lapack-library=accelerate requires macOS 13.3 or newer, but this is macOS ${MACOS_VERSION}."
+    exit 1
+  fi
 fi
 cecho ${INFO} "Setting up PETSc with ${PETSC_LAPACK_LIBRARY}"
 
