@@ -8,6 +8,13 @@ PACKING=.tar.gz
 EXTRACTSTO=petsc-${VERSION}
 BUILDCHAIN=custom
 
+# With --lapack-library=accelerate, every package uses this forwarding library
+# for BLAS and LAPACK (see build_accelerate_lapack below)
+if [ "${PETSC_LAPACK_LIBRARY}" = "accelerate" ]; then
+    ACCELERATE_LAPACK_DIR=${INSTALL_PATH}/accelerate-lapack
+    ACCELERATE_LAPACK_LIBRARY=${ACCELERATE_LAPACK_DIR}/lib/libaccelerate_lapack.dylib
+fi
+
 INSTALL_PATH=${INSTALL_PATH}/${EXTRACTSTO}
 
 
@@ -33,11 +40,78 @@ else
     CONFOPTS="${CONFOPTS} --with-debugging=0"
 fi
 
-for external_pkg in ${PETSC_LAPACK_LIBRARY} hypre metis parmetis; do
+if [ "${PETSC_LAPACK_LIBRARY}" = "accelerate" ]; then
+    CONFOPTS="${CONFOPTS} --with-blaslapack-lib=${ACCELERATE_LAPACK_LIBRARY}"
+    PETSC_DOWNLOADS="hypre metis parmetis"
+else
+    PETSC_DOWNLOADS="${PETSC_LAPACK_LIBRARY} hypre metis parmetis"
+fi
+
+for external_pkg in ${PETSC_DOWNLOADS}; do
     CONFOPTS="${CONFOPTS} --download-${external_pkg}=1"
 done
 
 #########################################################################
+
+# Accelerate exports two BLAS and LAPACK interfaces:
+#
+# - The legacy interface (e.g., sdot_ and dgetrf_) implements LAPACK 3.2.1 and
+#   uses the f2c calling convention: functions that return a single-precision
+#   value (e.g., sdot, snrm2, slamch, and slange) return a double. C, C++, and
+#   Fortran callers that expect a float read garbage.
+# - The new interface (e.g., sdot$NEWLAPACK), available since macOS 13.3,
+#   implements LAPACK 3.9.1 with the reference calling convention, which is
+#   correct in every precision. Accelerate's headers select it with
+#   ACCELERATE_NEW_LAPACK, but PETSc and deal.II declare their own prototypes.
+#
+# This function builds a small library that re-exports each symbol X$NEWLAPACK
+# from Accelerate as X_, so every package links the new interface under the
+# usual Fortran names. The symbol lists come from the SDK's text-based stubs,
+# and the library contains no code of its own. Routines without a new-interface
+# version (e.g., lsame) are re-exported from the legacy interface unchanged.
+build_accelerate_lapack () {
+    cecho ${INFO} "Building ${ACCELERATE_LAPACK_LIBRARY}, which forwards BLAS and LAPACK to Accelerate's \$NEWLAPACK interface"
+
+    SDK_PATH=$(xcrun --show-sdk-path)
+    quit_if_fail "Unable to find the macOS SDK with xcrun --show-sdk-path. Install the Xcode command line tools."
+    VECLIB_STUBS=${SDK_PATH}/System/Library/Frameworks/Accelerate.framework/Frameworks/vecLib.framework/Versions/A
+    SHIM_BUILD_DIR=${BUILDDIR}/accelerate-lapack
+    mkdir -p "${SHIM_BUILD_DIR}" "${ACCELERATE_LAPACK_DIR}/lib"
+    quit_if_fail "Unable to create the directories for libaccelerate_lapack."
+    cd "${SHIM_BUILD_DIR}"
+
+    cat "${VECLIB_STUBS}/libBLAS.tbd" "${VECLIB_STUBS}/libLAPACK.tbd" \
+        | grep -o -E '_[A-Za-z0-9_]+(\$NEWLAPACK)?(\$ILP64)?' | LC_ALL=C sort -u > symbols.txt
+    quit_if_fail "Unable to read the BLAS and LAPACK symbol lists in ${VECLIB_STUBS}."
+
+    # Fortran routines in the new interface (CBLAS and Apple extensions excluded)
+    sed -n 's/^\(_[a-z][a-z0-9_]*\)\$NEWLAPACK$/\1/p' symbols.txt \
+        | grep -v -E '^_(appleblas|catlas|cblas)_' | LC_ALL=C sort -u > new-interface.txt
+    # Fortran routines in the legacy interface
+    sed -n 's/^\(_[a-z][a-z0-9_]*\)_$/\1/p' symbols.txt | LC_ALL=C sort -u > legacy-interface.txt
+
+    awk '{print $1 "$NEWLAPACK " $1 "_"}' new-interface.txt > aliases.txt
+    LC_ALL=C comm -23 legacy-interface.txt new-interface.txt | awk '{print $1 "_"}' > reexports.txt
+
+    if ! grep -q '^_dgemm\$NEWLAPACK _dgemm_$' aliases.txt || ! grep -q '^_sdot\$NEWLAPACK _sdot_$' aliases.txt; then
+        cecho ${BAD} "The macOS SDK at ${SDK_PATH} does not provide Accelerate's \$NEWLAPACK interface, which requires the macOS 13.3 SDK or newer."
+        exit 1
+    fi
+
+    echo 'const char *accelerate_lapack_interface(void) { return "Accelerate $NEWLAPACK (LAPACK 3.9.1)"; }' > interface.c
+    xcrun clang -dynamiclib -O2 interface.c -o "${ACCELERATE_LAPACK_LIBRARY}" \
+        -install_name "${ACCELERATE_LAPACK_LIBRARY}" \
+        -Wl,-alias_list,aliases.txt -Wl,-reexported_symbols_list,reexports.txt \
+        -Wl,-framework,Accelerate
+    quit_if_fail "Unable to link ${ACCELERATE_LAPACK_LIBRARY}."
+
+    # CMake's FindBLAS and FindLAPACK (used by deal.II) look for these names
+    ln -sf libaccelerate_lapack.dylib "${ACCELERATE_LAPACK_DIR}/lib/libblas.dylib"
+    ln -sf libaccelerate_lapack.dylib "${ACCELERATE_LAPACK_DIR}/lib/liblapack.dylib"
+    quit_if_fail "Unable to create the libblas and liblapack links."
+
+    cecho ${GOOD} "${ACCELERATE_LAPACK_LIBRARY}: $(wc -l < aliases.txt | tr -d ' ') routines from the \$NEWLAPACK interface, $(wc -l < reexports.txt | tr -d ' ') from the legacy interface"
+}
 
 package_specific_setup () {
     # Make sure we don't pick up any environment copies of PETSc variables.
@@ -47,6 +121,10 @@ package_specific_setup () {
     # initialization script.
     unset PETSC_DIR
     unset PETSC_ARCH
+
+    if [ "${PETSC_LAPACK_LIBRARY}" = "accelerate" ]; then
+        build_accelerate_lapack
+    fi
 
     cd ${BUILDDIR}
     cp -rf ${UNPACK_PATH}/${EXTRACTSTO}/* .
