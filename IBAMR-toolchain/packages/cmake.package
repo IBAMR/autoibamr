@@ -3,10 +3,25 @@ MINOR=6
 VERSION=${MAJOR}.${MINOR}
 PACKING=.tar.gz
 
+# Kitware publishes Linux binaries for x86_64 and aarch64. CMake is compiled on
+# every other platform.
+CMAKE_BINARY_ARCH=""
 if [ ${CMAKE_LOAD_TARBALL} = ON ] && [ ${PLATFORM_OSTYPE} == "linux" ]; then
+    case $(uname -m) in
+        x86_64)
+            CMAKE_BINARY_ARCH=x86_64
+            CHECKSUM=528350c72d89f3b408d12869daa282960dec4dd18224a22bddb52da526655359
+            ;;
+        aarch64)
+            CMAKE_BINARY_ARCH=aarch64
+            CHECKSUM=3e68906bfacc56c08395be84642dda4c7c8f8a649cfb6d6adb6fac9196855e2b
+            ;;
+    esac
+fi
+
+if [ -n "${CMAKE_BINARY_ARCH}" ]; then
     # tarball install
-    NAME=cmake-${VERSION}-linux-x86_64
-    CHECKSUM=528350c72d89f3b408d12869daa282960dec4dd18224a22bddb52da526655359
+    NAME=cmake-${VERSION}-linux-${CMAKE_BINARY_ARCH}
     BUILDCHAIN=ignore
 else
     # configure/make/install
